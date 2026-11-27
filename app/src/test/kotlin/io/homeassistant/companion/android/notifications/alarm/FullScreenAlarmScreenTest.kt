@@ -1,6 +1,8 @@
 package io.homeassistant.companion.android.notifications.alarm
 
+import android.graphics.Bitmap
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
@@ -140,7 +142,7 @@ class FullScreenAlarmScreenTest {
         composeTestRule.apply {
             setContent {
                 FullScreenAlarmScreen(
-                    uiState = uiState(image = ImageBitmap(width = 160, height = 90)),
+                    uiState = uiState(image = Bitmap.createBitmap(160, 90, Bitmap.Config.ARGB_8888).asImageBitmap()),
                     onDismiss = {},
                     onOpen = {},
                     onActionClick = {},
