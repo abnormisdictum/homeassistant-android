@@ -299,6 +299,8 @@
     <string name="fullscreen">Fullscreen</string>
     <string name="full_screen_alarm_channel">Full-screen alarms</string>
     <string name="full_screen_alarm_dismiss">Dismiss</string>
+    <string name="full_screen_alarm_hidden_message">Unlock your phone to see the details.</string>
+    <string name="full_screen_alarm_hidden_title">Alarm</string>
     <string name="full_screen_alarm_open">Open</string>
     <string name="full_screen_alarm_permission_missing">Full-screen alerts are not allowed for this app, so alarms only show as a notification when your phone is locked.</string>
     <string name="screen_orientation_title_settings">Screen orientation</string>

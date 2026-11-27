@@ -1154,7 +1154,7 @@ class MessagingManager @Inject constructor(
             }
             notificationManagerCompat.notify(tag, messageId, notification)
             if (isFullScreenAlarm) {
-                showFullScreenAlarmIfAllowed(tag, messageId)
+                showFullScreenAlarmIfAllowed(notificationManagerCompat, channelId, tag, messageId)
             }
         }
 
@@ -1259,6 +1259,7 @@ class MessagingManager @Inject constructor(
             )
         }
         data.alarmIconName()?.let { builder.extras.putString(FullScreenAlarmActivity.EXTRA_ALARM_ICON, it) }
+        builder.extras.putBoolean(FullScreenAlarmActivity.EXTRA_STICKY, data["sticky"]?.toBoolean() == true)
         builder
             .setCategory(NotificationCompat.CATEGORY_ALARM)
             .setPriority(NotificationCompat.PRIORITY_MAX)
@@ -1274,9 +1275,22 @@ class MessagingManager @Inject constructor(
      * over the screen while the device is in use instead of only showing a heads-up notification. Without that
      * permission Android blocks starting an activity from the background, and the full-screen intent of the
      * notification remains the only way to show the alarm.
+     *
+     * Nothing is shown when the user blocked the notification, as the alarm screen would have nothing to show.
      */
-    private fun showFullScreenAlarmIfAllowed(tag: String?, messageId: Int) {
-        if (Settings.canDrawOverlays(context)) {
+    private fun showFullScreenAlarmIfAllowed(
+        notificationManagerCompat: NotificationManagerCompat,
+        channelId: String,
+        tag: String?,
+        messageId: Int,
+    ) {
+        val isChannelBlocked = SdkVersion.isAtLeast(Build.VERSION_CODES.O) &&
+            notificationManagerCompat.getNotificationChannel(channelId)?.importance ==
+            NotificationManager.IMPORTANCE_NONE
+        if (Settings.canDrawOverlays(context) &&
+            notificationManagerCompat.areNotificationsEnabled() &&
+            !isChannelBlocked
+        ) {
             context.startActivity(FullScreenAlarmActivity.newInstance(context, tag, messageId))
         }
     }

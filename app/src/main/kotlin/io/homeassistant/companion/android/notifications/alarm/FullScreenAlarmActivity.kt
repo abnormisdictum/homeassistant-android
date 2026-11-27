@@ -8,6 +8,7 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.drawable.Icon
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
@@ -31,6 +32,7 @@ import dagger.hilt.android.AndroidEntryPoint
 import io.github.timoptr.mdiicons.Mdi
 import io.github.timoptr.mdiicons.generated.BellRing
 import io.homeassistant.companion.android.BaseActivity
+import io.homeassistant.companion.android.common.R as commonR
 import io.homeassistant.companion.android.common.compose.theme.HATheme
 import io.homeassistant.companion.android.common.util.SdkVersion
 import io.homeassistant.companion.android.common.util.fromHaName
@@ -67,6 +69,11 @@ class FullScreenAlarmActivity : BaseActivity() {
         /** Key of the notification extra holding the MDI icon name (like `mdi:shield-alert`) of the alarm. */
         const val EXTRA_ALARM_ICON = "io.homeassistant.companion.android.extra.ALARM_ICON"
 
+        /** Key of the notification extra telling whether the alarm stays after using an action (`sticky`). */
+        const val EXTRA_STICKY = "io.homeassistant.companion.android.extra.ALARM_STICKY"
+
+        private const val ALARM_URI_SCHEME = "homeassistant-alarm"
+
         private val NOTIFICATION_CHECK_INTERVAL = 1.seconds
 
         /**
@@ -81,6 +88,13 @@ class FullScreenAlarmActivity : BaseActivity() {
          */
         fun newInstance(context: Context, tag: String?, notificationId: Int): Intent =
             Intent(context, FullScreenAlarmActivity::class.java).apply {
+                // A distinct data per notification makes Android show a new alarm screen for another alarm,
+                // and bring back the existing one for the same alarm
+                data = Uri.Builder()
+                    .scheme(ALARM_URI_SCHEME)
+                    .authority(notificationId.toString())
+                    .appendPath(tag.orEmpty())
+                    .build()
                 putExtra(EXTRA_NOTIFICATION_TAG, tag)
                 putExtra(EXTRA_NOTIFICATION_ID, notificationId)
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -93,7 +107,9 @@ class FullScreenAlarmActivity : BaseActivity() {
 
     /** Picture of the notification, only loaded again when the notification is posted again. */
     private var image: ImageBitmap? = null
-    private var imagePostTime = 0L
+
+    /** Post time of the notification shown on screen, to ignore clicks once it has been replaced. */
+    private var shownPostTime = 0L
 
     override fun onCreate(savedInstanceState: Bundle?) {
         if (SdkVersion.isAtLeast(Build.VERSION_CODES.O_MR1)) {
@@ -114,7 +130,7 @@ class FullScreenAlarmActivity : BaseActivity() {
                 state?.let { currentState ->
                     FullScreenAlarmScreen(
                         uiState = currentState,
-                        onDismiss = ::dismissAlarm,
+                        onDismiss = { closeAlarm(notifyCleared = true) },
                         onOpen = ::openNotificationTarget,
                         onActionClick = ::runAction,
                         onAllowFullScreen = ::openFullScreenIntentSettings,
@@ -136,9 +152,9 @@ class FullScreenAlarmActivity : BaseActivity() {
             val notification = findNotification()
             if (notification != null) {
                 hasBeenPosted = true
-                if (notification.postTime != imagePostTime) {
-                    imagePostTime = notification.postTime
+                if (notification.postTime != shownPostTime) {
                     image = loadPicture(notification.notification.extras, context = this)
+                    shownPostTime = notification.postTime
                 }
                 uiState.value = notification.toUiState()
             } else {
@@ -162,13 +178,21 @@ class FullScreenAlarmActivity : BaseActivity() {
         val isDeviceLocked = getSystemService<KeyguardManager>()?.isKeyguardLocked == true
         // Before Android O the device cannot be unlocked from here, so hide the controls requiring it while locked
         val controlsAvailable = !isDeviceLocked || SdkVersion.isAtLeast(Build.VERSION_CODES.O)
+        // Like the lock screen, hide the content of secret notifications until the device is unlocked
+        val isContentHidden = isDeviceLocked && notification.visibility == Notification.VISIBILITY_SECRET
         return FullScreenAlarmUiState(
             icon = extras.getString(EXTRA_ALARM_ICON)?.let { Mdi.fromHaName(it) } ?: Mdi.BellRing,
-            title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty(),
-            message = (
-                extras.getCharSequence(Notification.EXTRA_BIG_TEXT)
-                    ?: extras.getCharSequence(Notification.EXTRA_TEXT)
-                )?.toString().orEmpty(),
+            title = if (isContentHidden) {
+                getString(commonR.string.full_screen_alarm_hidden_title)
+            } else {
+                extras.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty()
+            },
+            message = if (isContentHidden) {
+                getString(commonR.string.full_screen_alarm_hidden_message)
+            } else {
+                (extras.getCharSequence(Notification.EXTRA_BIG_TEXT) ?: extras.getCharSequence(Notification.EXTRA_TEXT))
+                    ?.toString().orEmpty()
+            },
             canOpen = controlsAvailable && getOpenIntent() != null,
             // Actions asking for a text reply need the notification shade instead
             actions = if (controlsAvailable) {
@@ -180,14 +204,21 @@ class FullScreenAlarmActivity : BaseActivity() {
             },
             isFullScreenIntentAllowed = !SdkVersion.isAtLeast(Build.VERSION_CODES.UPSIDE_DOWN_CAKE) ||
                 getSystemService<NotificationManager>()?.canUseFullScreenIntent() != false,
-            image = image,
+            image = image.takeUnless { isContentHidden },
         )
     }
 
     private fun StatusBarNotification.getOpenIntent(): PendingIntent? =
         BundleCompat.getParcelable(notification.extras, EXTRA_OPEN_INTENT, PendingIntent::class.java)
 
-    private fun dismissAlarm() {
+    /**
+     * Removes the alarm notification, which stops the sound, and closes the screen. When the user dismissed the alarm,
+     * [notifyCleared] sends the notification delete intent like swiping it away does, so Home Assistant is told.
+     */
+    private fun closeAlarm(notifyCleared: Boolean) {
+        if (notifyCleared) {
+            findNotification()?.notification?.deleteIntent?.let(::sendPendingIntent)
+        }
         NotificationManagerCompat.from(this).cancel(notificationTag, notificationId)
         finish()
     }
@@ -196,13 +227,24 @@ class FullScreenAlarmActivity : BaseActivity() {
         val openIntent = findNotification()?.getOpenIntent() ?: return
         runAfterUnlock {
             sendPendingIntent(openIntent)
-            dismissAlarm()
+            closeAlarm(notifyCleared = false)
         }
     }
 
-    private fun runAction(action: FullScreenAlarmAction) {
-        val notificationAction = findNotification()?.notification?.actions?.getOrNull(action.index) ?: return
-        runAfterUnlock { sendPendingIntent(notificationAction.actionIntent) }
+    /**
+     * Runs the [action] shown on screen once the device is unlocked. The click is ignored if the notification was
+     * replaced since the screen was last refreshed, so it never runs an action the user did not see.
+     */
+    private fun runAction(action: FullScreenAlarmAction) = runAfterUnlock {
+        val notification = findNotification()?.takeIf { it.postTime == shownPostTime }?.notification
+            ?: return@runAfterUnlock
+        val notificationAction = notification.actions?.getOrNull(action.index) ?: return@runAfterUnlock
+        sendPendingIntent(notificationAction.actionIntent)
+        // Like the notification actions, close the alarm unless it is sticky. Actions opening a URI don't
+        // go through NotificationActionReceiver, which closes the notification for the others.
+        if (!notification.extras.getBoolean(EXTRA_STICKY)) {
+            closeAlarm(notifyCleared = false)
+        }
     }
 
     private fun sendPendingIntent(pendingIntent: PendingIntent) {
