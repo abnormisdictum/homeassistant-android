@@ -35,6 +35,7 @@ import io.homeassistant.companion.android.BaseActivity
 import io.homeassistant.companion.android.common.R as commonR
 import io.homeassistant.companion.android.common.compose.theme.HATheme
 import io.homeassistant.companion.android.common.util.SdkVersion
+import io.homeassistant.companion.android.common.util.cancel
 import io.homeassistant.companion.android.common.util.fromHaName
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CoroutineDispatcher
@@ -194,8 +195,9 @@ class FullScreenAlarmActivity : BaseActivity() {
                     ?.toString().orEmpty()
             },
             canOpen = controlsAvailable && getOpenIntent() != null,
-            // Actions asking for a text reply need the notification shade instead
-            actions = if (controlsAvailable) {
+            // Actions asking for a text reply need the notification shade instead. The labels of a secret
+            // notification are hidden too, as they can tell what the alarm is about.
+            actions = if (controlsAvailable && !isContentHidden) {
                 notification.actions.orEmpty().mapIndexedNotNull { index, action ->
                     FullScreenAlarmAction(index, action.title.toString()).takeIf { action.remoteInputs.isNullOrEmpty() }
                 }
@@ -219,16 +221,17 @@ class FullScreenAlarmActivity : BaseActivity() {
         if (notifyCleared) {
             findNotification()?.notification?.deleteIntent?.let(::sendPendingIntent)
         }
-        NotificationManagerCompat.from(this).cancel(notificationTag, notificationId)
+        // Like the notification actions, also remove the group summary when this was the last alarm of its group
+        NotificationManagerCompat.from(this).cancel(notificationTag, notificationId, cancelGroup = true)
         finish()
     }
 
-    private fun openNotificationTarget() {
-        val openIntent = findNotification()?.getOpenIntent() ?: return
-        runAfterUnlock {
-            sendPendingIntent(openIntent)
-            closeAlarm(notifyCleared = false)
-        }
+    /** Opens the notification target once the device is unlocked, unless the notification was replaced. */
+    private fun openNotificationTarget() = runAfterUnlock {
+        val openIntent = findNotification()?.takeIf { it.postTime == shownPostTime }?.getOpenIntent()
+            ?: return@runAfterUnlock
+        sendPendingIntent(openIntent)
+        closeAlarm(notifyCleared = false)
     }
 
     /**
